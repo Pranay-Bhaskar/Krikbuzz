@@ -7,6 +7,27 @@ export function formatOvers(legalBalls: number): string {
   return `${completedOvers}.${remainder}`;
 }
 
+export function extractLatestInningsSlice(allBalls: Ball[], targetInnings: number): Ball[] {
+  const slice: Ball[] = [];
+  let seenStartOfCycle = false;
+
+  for (let i = allBalls.length - 1; i >= 0; i--) {
+    const b = allBalls[i];
+    if (b.innings !== targetInnings) {
+      break;
+    }
+    if (seenStartOfCycle && (b.over_num > 1 || b.legal_ball_num > 1)) {
+      break;
+    }
+    slice.push(b);
+    if (b.over_num === 1 && b.ball_in_over === 1 && b.legal_ball_num === 1) {
+      seenStartOfCycle = true;
+    }
+  }
+
+  return slice.reverse();
+}
+
 export function computeRunRate(totalRuns: number, legalBalls: number): string {
   if (legalBalls === 0) return '0.00';
   return ((totalRuns / legalBalls) * 6).toFixed(2);
@@ -149,8 +170,12 @@ export async function computeMatchStats(matchId: string): Promise<MatchStatsSumm
   if (!match) return null;
 
   const allBalls = await getAllBallsForMatch(matchId);
-  const innings1Balls = allBalls.filter((b) => b.innings === 1);
-  const innings2Balls = allBalls.filter((b) => b.innings === 2);
+  const activeBalls = extractLatestInningsSlice(allBalls, match.current_innings);
+  const otherInnings = match.current_innings === 1 ? 2 : 1;
+  const otherBalls = extractLatestInningsSlice(allBalls, otherInnings);
+
+  const innings1Balls = match.current_innings === 1 ? activeBalls : otherBalls;
+  const innings2Balls = match.current_innings === 2 ? activeBalls : otherBalls;
 
   const innings: InningsSummary[] = [];
   if (innings1Balls.length > 0 || match.current_innings === 1) {
