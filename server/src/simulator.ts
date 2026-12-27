@@ -8,6 +8,7 @@ import {
   updateBallCommentary,
   updateMatchInnings,
 } from './db.js';
+import { extractLatestInningsSlice } from './stats.js';
 import type { Ball, ExtraType, SimulateKind } from './types.js';
 import { broadcastToMatch } from './ws.js';
 
@@ -143,10 +144,12 @@ function applyStrikeRotation(
 }
 
 async function getOrInitState(matchId: string, currentInnings: number): Promise<MatchSimState> {
-  const existing = simStates.get(matchId);
-  if (existing) return existing;
+  const key = `${matchId}:${currentInnings}`;
+  const existing = simStates.get(key);
+  if (existing && existing.innings === currentInnings) return existing;
 
-  const balls = (await getAllBallsForMatch(matchId)).filter((b) => b.innings === currentInnings);
+  const allBalls = await getAllBallsForMatch(matchId);
+  const balls = extractLatestInningsSlice(allBalls, currentInnings);
   const state = createFreshInningsState(currentInnings);
 
   for (const b of balls) {
@@ -170,7 +173,7 @@ async function getOrInitState(matchId: string, currentInnings: number): Promise<
     );
   }
 
-  simStates.set(matchId, state);
+  simStates.set(key, state);
   return state;
 }
 
@@ -191,7 +194,8 @@ async function emitSimulatedBallInternal(
     const nextInnings = state.innings === 1 ? 2 : 1;
     const loopedFullMatch = state.innings === 2;
     const fresh = createFreshInningsState(nextInnings);
-    simStates.set(matchId, fresh);
+    simStates.delete(`${matchId}:${state.innings}`);
+    simStates.set(`${matchId}:${nextInnings}`, fresh);
     await updateMatchInnings(matchId, nextInnings, loopedFullMatch);
     return emitSimulatedBallInternal(matchId, kind);
   }
@@ -239,8 +243,13 @@ async function emitSimulatedBallInternal(
   // Apply strike rotation AFTER recording each ball
   applyStrikeRotation(state, outcome, ballInOver);
 
-  // 1. Broadcast ball IMMEDIATELY over WS BEFORE generating AI commentary
-  broadcastToMatch(matchId, { type: 'ball', ...ball });
+  // 1. Broadcast ball IMMEDIATELY over WS BEFORE generating AI commentary (including post-rotation crease)
+  broadcastToMatch(matchId, {
+    type: 'ball',
+    ...ball,
+    current_striker: state.striker,
+    current_non_striker: state.non_striker,
+  });
 
   // 2. Score predictions if the 6th legal ball of this over just finished
   if (ball.is_legal && ball.ball_in_over === 6) {
