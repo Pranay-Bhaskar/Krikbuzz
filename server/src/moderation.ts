@@ -42,6 +42,14 @@ const PROFANITY_LIST = [
   'nigger',
   'kill yourself',
   'kys',
+  'idiot',
+  'stupid',
+  'dumb',
+  'moron',
+  'loser',
+  'fool',
+  'shut up',
+  'trash',
 ];
 
 const PROFANITY_REGEX = new RegExp(
