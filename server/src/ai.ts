@@ -1,6 +1,6 @@
 import type { Ball, MatchStatsSummary } from './types.js';
 
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash-lite';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const COMMENTARY_TIMEOUT_MS = 2500;
 const COMMENTARY_MAX_CONCURRENCY = 2;
 
