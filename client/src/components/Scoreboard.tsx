@@ -55,26 +55,43 @@ export function Scoreboard({
           </div>
           <div className="h-7 w-px bg-[#222222]" />
           <div>
-            <span className="block text-[#666666] uppercase tracking-wider">Batter</span>
+            <span className="block text-[#666666] uppercase tracking-wider">Last Batter</span>
             <span className="text-sm font-medium text-white">{scoreboard.lastBatter}</span>
           </div>
           <div className="h-7 w-px bg-[#222222]" />
           <div>
             <span className="block text-[#666666] uppercase tracking-wider">Bowler</span>
-            <span className="text-sm font-medium text-[#A3A3A3]">{scoreboard.lastBowler}</span>
+            <span className="text-sm font-medium text-[#A3A3A3] tabular-nums">
+              {scoreboard.lastBowler}
+              {scoreboard.lastBowler !== '—' ? (
+                <span className="ml-1.5 text-xs text-[#666666]">
+                  · {scoreboard.bowlerStats.overs} ov · {scoreboard.bowlerStats.runsConceded}-{scoreboard.bowlerStats.wickets}
+                </span>
+              ) : null}
+            </span>
           </div>
         </div>
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[#222222] pt-3 text-xs">
+      <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-[#222222] pt-3 text-xs">
         <span className="text-[11px] uppercase tracking-wider text-[#666666]">
           At the crease
         </span>
-        <span className="font-medium text-white">
-          {scoreboard.striker}*
+        <span className="font-medium text-white tabular-nums">
+          {scoreboard.striker}*{' '}
+          {scoreboard.striker !== '—' ? (
+            <span className="text-[#A3A3A3] font-normal">
+              {scoreboard.strikerStats.runs} ({scoreboard.strikerStats.balls})
+            </span>
+          ) : null}
         </span>
-        <span className="text-[#A3A3A3]">
-          {scoreboard.nonStriker}
+        <span className="text-[#A3A3A3] tabular-nums">
+          {scoreboard.nonStriker}{' '}
+          {scoreboard.nonStriker !== '—' ? (
+            <span className="text-[#666666]">
+              {scoreboard.nonStrikerStats.runs} ({scoreboard.nonStrikerStats.balls})
+            </span>
+          ) : null}
         </span>
       </div>
 
