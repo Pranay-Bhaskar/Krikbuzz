@@ -3,8 +3,10 @@ import type { Ball, MatchStatsSummary } from './types.js';
 const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const COMMENTARY_TIMEOUT_MS = 2500;
 const COMMENTARY_MAX_CONCURRENCY = 2;
+const GEMINI_429_COOLDOWN_MS = 60_000;
 
 let activeCommentaryRequests = 0;
+let geminiCooldownUntil = 0;
 
 function getGeminiConfig(): { apiKey: string; model: string } | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -14,6 +16,10 @@ function getGeminiConfig(): { apiKey: string; model: string } | null {
 }
 
 async function callGemini(prompt: string, timeoutMs: number): Promise<string | null> {
+  if (Date.now() < geminiCooldownUntil) {
+    return null;
+  }
+
   const cfg = getGeminiConfig();
   if (!cfg) return null;
 
@@ -34,6 +40,12 @@ async function callGemini(prompt: string, timeoutMs: number): Promise<string | n
         },
       }),
     });
+
+    if (response.status === 429) {
+      geminiCooldownUntil = Date.now() + GEMINI_429_COOLDOWN_MS;
+      console.error('Gemini HTTP 429: quota exceeded, pausing AI calls for 60s');
+      return null;
+    }
 
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
@@ -80,7 +92,10 @@ export function buildDeterministicCommentary(ball: Ball): string {
 
 export async function generateBallCommentary(ball: Ball): Promise<string> {
   const fallback = buildDeterministicCommentary(ball);
-  if (!getGeminiConfig()) {
+  const isHighlightBall =
+    ball.is_wicket || ball.runs_off_bat === 4 || ball.runs_off_bat === 6;
+
+  if (!getGeminiConfig() || !isHighlightBall || Date.now() < geminiCooldownUntil) {
     return fallback;
   }
 
@@ -118,7 +133,7 @@ export async function generateBallCommentary(ball: Ball): Promise<string> {
 }
 
 export async function moderateChatWithGemini(text: string): Promise<boolean> {
-  if (!getGeminiConfig()) {
+  if (!getGeminiConfig() || Date.now() < geminiCooldownUntil) {
     return false;
   }
   const prompt = [
@@ -175,7 +190,7 @@ export function buildDeterministicAskFallback(stats: MatchStatsSummary, question
 
 export async function answerMatchQuestion(stats: MatchStatsSummary, question: string): Promise<string> {
   const fallback = buildDeterministicAskFallback(stats, question);
-  if (!getGeminiConfig()) {
+  if (!getGeminiConfig() || Date.now() < geminiCooldownUntil) {
     return fallback;
   }
 
