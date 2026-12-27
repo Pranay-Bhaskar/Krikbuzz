@@ -1,4 +1,4 @@
-import { generateBallCommentary } from './ai.js';
+import { buildDeterministicCommentary, generateBallCommentary } from './ai.js';
 import {
   getAllBallsForMatch,
   getLeaderboard,
@@ -10,7 +10,7 @@ import {
 } from './db.js';
 import { extractLatestInningsSlice } from './stats.js';
 import type { Ball, ExtraType, SimulateKind } from './types.js';
-import { broadcastToMatch } from './ws.js';
+import { broadcastToMatch, getMatchClientCount } from './ws.js';
 
 const TEAM_A_BATTERS = [
   'Rohit Sharma',
@@ -120,7 +120,6 @@ function applyStrikeRotation(
   outcome: DeliveryOutcome,
   ballInOver: number
 ): void {
-  // 1. Wicket: replace dismissed striker with next player from battingOrder, keeping non_striker at their end
   if (outcome.is_wicket) {
     const nextBatter = state.battingOrder.shift();
     if (nextBatter) {
@@ -128,14 +127,12 @@ function applyStrikeRotation(
     }
   }
 
-  // 2. Odd runs (1 or 3) -> swap striker and non_striker
   if (outcome.runs_off_bat === 1 || outcome.runs_off_bat === 3) {
     const tmp = state.striker;
     state.striker = state.non_striker;
     state.non_striker = tmp;
   }
 
-  // 3. End of over (6th legal ball) -> swap striker and non_striker
   if (outcome.is_legal && ballInOver === 6) {
     const tmp = state.striker;
     state.striker = state.non_striker;
@@ -189,7 +186,6 @@ async function emitSimulatedBallInternal(
   const state = await getOrInitState(matchId, match.current_innings);
   const maxLegalBalls = match.overs_limit * 6;
 
-  // Seamless innings / match loop without ever resetting seq back to 1
   if (state.legalBallsInInnings >= maxLegalBalls || state.wicketsInInnings >= 10) {
     const nextInnings = state.innings === 1 ? 2 : 1;
     const loopedFullMatch = state.innings === 2;
@@ -223,6 +219,28 @@ async function emitSimulatedBallInternal(
     state.wicketsInInnings += 1;
   }
 
+  const viewerCount = getMatchClientCount(matchId);
+  const initialCommentary = viewerCount === 0 ? buildDeterministicCommentary({
+    
+    match_id: matchId,
+    seq: 0,
+    innings: state.innings,
+    over_num: overNum,
+    ball_in_over: ballInOver,
+    legal_ball_num: state.legalBallsInInnings,
+    is_legal: outcome.is_legal,
+    runs_off_bat: outcome.runs_off_bat,
+    extras: outcome.extras,
+    extra_type: outcome.extra_type,
+    is_wicket: outcome.is_wicket,
+    striker: deliveryStriker,
+    non_striker: deliveryNonStriker,
+    batter: deliveryStriker,
+    bowler,
+    commentary: '',
+    created_at: '',
+  }) : '';
+
   const ball = await insertBall({
     matchId,
     innings: state.innings,
@@ -237,13 +255,11 @@ async function emitSimulatedBallInternal(
     striker: deliveryStriker,
     non_striker: deliveryNonStriker,
     bowler,
-    commentary: '',
+    commentary: initialCommentary,
   });
 
-  // Apply strike rotation AFTER recording each ball
   applyStrikeRotation(state, outcome, ballInOver);
 
-  // 1. Broadcast ball IMMEDIATELY over WS BEFORE generating AI commentary (including post-rotation crease)
   broadcastToMatch(matchId, {
     type: 'ball',
     ...ball,
@@ -251,7 +267,6 @@ async function emitSimulatedBallInternal(
     current_non_striker: state.non_striker,
   });
 
-  // 2. Score predictions if the 6th legal ball of this over just finished
   if (ball.is_legal && ball.ball_in_over === 6) {
     const scored = await scoreOverIfComplete(matchId, ball.innings, ball.over_num);
     if (scored) {
@@ -260,19 +275,21 @@ async function emitSimulatedBallInternal(
     }
   }
 
-  // 3. Generate 1-line AI commentary asynchronously (2500ms timeout, max concurrency 2, silent fallback)
-  void generateBallCommentary(ball).then(async (commentary) => {
-    try {
-      await updateBallCommentary(matchId, ball.seq, commentary);
-      broadcastToMatch(matchId, {
-        type: 'commentary_update',
-        seq: ball.seq,
-        commentary,
-      });
-    } catch {
-      // ignore background update errors
-    }
-  });
+  // Only invoke Gemini commentary when at least one viewer is connected to this match room
+  if (viewerCount > 0) {
+    void generateBallCommentary(ball).then(async (commentary) => {
+      try {
+        await updateBallCommentary(matchId, ball.seq, commentary);
+        broadcastToMatch(matchId, {
+          type: 'commentary_update',
+          seq: ball.seq,
+          commentary,
+        });
+      } catch {
+        // ignore background update errors
+      }
+    });
+  }
 
   return ball;
 }
