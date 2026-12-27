@@ -37,6 +37,18 @@ function removeSession(session: ClientSession): void {
   }
 }
 
+export function getMatchClientCount(matchId: string): number {
+  const set = rooms.get(matchId);
+  if (!set) return 0;
+  let count = 0;
+  for (const session of set) {
+    if (session.ws.readyState === WebSocket.OPEN) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 function sendJson(ws: WebSocket, payload: unknown): void {
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(payload));
