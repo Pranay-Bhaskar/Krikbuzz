@@ -30,6 +30,7 @@ export interface Ball {
   innings: number;
   over_num: number;
   ball_in_over: number;
+  legal_ball_num?: number;
   is_legal: boolean;
   runs_off_bat: number;
   extras: number;
@@ -38,6 +39,8 @@ export interface Ball {
   batter: string;
   striker?: string;
   non_striker?: string;
+  current_striker?: string;
+  current_non_striker?: string;
   bowler: string;
   commentary: string;
   created_at: string;
@@ -90,6 +93,9 @@ export interface ScoreboardSummary {
   currentOverBalls: Ball[];
   striker: string;
   nonStriker: string;
+  strikerStats: { runs: number; balls: number };
+  nonStrikerStats: { runs: number; balls: number };
+  bowlerStats: { overs: string; runsConceded: number; wickets: number };
   lastBatter: string;
   lastBowler: string;
 }
