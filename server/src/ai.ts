@@ -1,6 +1,6 @@
 import type { Ball, MatchStatsSummary } from './types.js';
 
-const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash-lite';
 const COMMENTARY_TIMEOUT_MS = 2500;
 const COMMENTARY_MAX_CONCURRENCY = 2;
 
@@ -36,6 +36,8 @@ async function callGemini(prompt: string, timeoutMs: number): Promise<string | n
     });
 
     if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      console.error(`Gemini HTTP ${response.status}:`, errText.slice(0, 200));
       return null;
     }
 
@@ -44,7 +46,8 @@ async function callGemini(prompt: string, timeoutMs: number): Promise<string | n
     };
     const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
     return text || null;
-  } catch {
+  } catch (err) {
+    console.error('Gemini request failed:', err);
     return null;
   } finally {
     clearTimeout(timer);
