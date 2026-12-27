@@ -44,6 +44,8 @@ export interface Ball {
   batter: string;
   striker: string;
   non_striker: string;
+  current_striker?: string;
+  current_non_striker?: string;
   bowler: string;
   commentary: string;
   created_at: string;
