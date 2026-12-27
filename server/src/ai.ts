@@ -142,23 +142,35 @@ export function buildDeterministicAskFallback(stats: MatchStatsSummary, question
     return 'I cannot answer that from the current match data.';
   }
 
-  if (q.includes('score') || q.includes('run') || q.includes('wickets') || q.includes('over')) {
-    return `${current.batting_team} are ${current.total_runs}/${current.wickets} in ${current.overs} overs (run rate ${current.run_rate}).`;
-  }
-
-  if (q.includes('batter') || q.includes('batsman') || q.includes('top scorer')) {
+  if (
+    q.includes('top scorer') ||
+    q.includes('highest score') ||
+    q.includes('most runs') ||
+    q.includes('batter') ||
+    q.includes('batsman')
+  ) {
     const top = current.top_batters[0];
     if (!top) return 'I cannot answer that from the current match data.';
     return `Top batter is ${top.batter} with ${top.runs} runs off ${top.balls} balls.`;
   }
 
-  if (q.includes('bowler') || q.includes('wicket')) {
+  if (q.includes('bowler') || q.includes('most wickets') || q.includes('top wicket')) {
     const top = current.top_bowlers[0];
     if (!top) return 'I cannot answer that from the current match data.';
     return `Top bowler is ${top.bowler} with ${top.wickets} wickets for ${top.runs_conceded} runs in ${top.overs} overs.`;
   }
 
-  return `${stats.title}: ${current.batting_team} ${current.total_runs}/${current.wickets} (${current.overs} ov, RR ${current.run_rate}).`;
+  if (
+    q.includes('score') ||
+    q.includes('run rate') ||
+    q.includes('runs') ||
+    q.includes('wickets') ||
+    q.includes('over')
+  ) {
+    return `${current.batting_team} are ${current.total_runs}/${current.wickets} in ${current.overs} overs (run rate ${current.run_rate}).`;
+  }
+
+  return 'I cannot answer that from the current match data.';
 }
 
 export async function answerMatchQuestion(stats: MatchStatsSummary, question: string): Promise<string> {
@@ -176,4 +188,3 @@ export async function answerMatchQuestion(stats: MatchStatsSummary, question: st
   const answer = await callGemini(prompt, 5000);
   return answer || fallback;
 }
-
