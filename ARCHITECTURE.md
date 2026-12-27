@@ -1,71 +1,82 @@
 # Krikbuzz Live — Architecture
 
-## 1. System Diagram & Component Overview
+## 1. System Overview
 
+```text
++----------------------------------+         HTTPS (REST)          +-----------------------------------------+
+|  Mobile-First React SPA (Vercel) | <---------------------------> |  Hono HTTP Server (Render, Single Port) |
+|  - Scoreboard & Ball Feed        |                               |  - Auth (scrypt + JWT), RBAC            |
+|  - Over Predictions & Chat       |         WSS (/ws)             |  - Predictions, Chat, Ask, Simulate     |
+|  - localStorage Offline Cache    | <===========================> |  - Native `ws` Room Hub                 |
++----------------------------------+                               |  - 3s Demo Ball Simulator               |
+                                                                   +--------------------+--------------------+
+                                                                                        |
+                                                        +-------------------------------+-------------------------------+
+                                                        |                                                               |
+                                                        v                                                               v
+                                           +-------------------------+                                    +---------------------------+
+                                           | MongoDB Atlas           |                                    | Google Gemini API         |
+                                           | - `krikbuzz` database   |                                    | - `gemini-3.5-flash-lite` |
+                                           | - Monotonic `seq`       |                                    | - Highlight commentary    |
+                                           +-------------------------+                                    | - Grounded JSON Q&A       |
+                                                                                                          | - Optional chat filter    |
+                                                                                                          +---------------------------+
 ```
-+----------------------------------+         HTTPS (REST)          +----------------------------------------+
-|  Mobile-First React SPA (Vercel) | <---------------------------> |  Hono HTTP Server (Render, Single Port)|
-|  - Scoreboard & Ball Feed        |                               |  - Auth (scrypt + JWT), RBAC           |
-|  - Over Predictions & Chat       |         WSS (/ws)             |  - Predictions, Chat, Ask, Simulate    |
-|  - localStorage Offline Cache    | <===========================> |  - Native `ws` Room Hub                |
-+----------------------------------+                               |  - 3s Demo Ball Simulator              |
-                                                                   +-------------------+--------------------+
-                                                                                       |
-                                                       +-------------------------------+-------------------------------+
-                                                       |                                                               |
-                                                       v                                                               v
-                                          +-------------------------+                                    +---------------------------+
-                                          | SQLite (better-sqlite3) |                                    | Google Gemini API         |
-                                          | - WAL mode              |                                    | - Async commentary (2.5s) |
-                                          | - Monotonic `seq`       |                                    | - Grounded JSON Q&A       |
-                                          +-------------------------+                                    | - Optional chat filter    |
-                                                                                                         +---------------------------+
-```
 
-- **Single-Port Server**: `@hono/node-server` exposes a Node `http.Server` on `process.env.PORT || 8080`, and `ws.WebSocketServer` attaches to that same server at `/ws`.
-- **Background Simulator**: Emits 1 delivery every 3 seconds for match `"demo"`, looping innings seamlessly without ever resetting `seq` back to `1`.
+The backend runs on a single port via `@hono/node-server` (`process.env.PORT || 8080`), with `ws.WebSocketServer` mounted at `/ws` on the same Node `http.Server`. That keeps Render deployment (`https://krikbuzz-live-api-i7ud.onrender.com`) straightforward without a separate WebSocket origin or proxy hop.
 
-## 2. Realtime Fan-Out & Reconnect Replay Flow
+In the background, a simulator emits one delivery every 3 seconds for the `"demo"` match. When an innings hits 20 overs or 10 wickets, it moves to the next innings (and loops back to innings 1 after a full match) without ever resetting `seq` back to 1.
 
-1. **Monotonic Sequence**: Every ball inserted into `balls` for a match receives `seq = COALESCE(MAX(seq), 0) + 1` inside a SQLite transaction.
-2. **Non-Blocking Broadcast**: When a ball is emitted, the server broadcasts `{ type: "ball", ...ball }` immediately over WebSocket *before* awaiting AI commentary. Commentary is generated asynchronously with a 2500ms timeout and max concurrency of 2, then persisted and broadcast as `{ type: "commentary_update", seq, commentary }`.
-3. **Buffered Reconnect Replay (`/ws?matchId=<id>&since=<seq>`)**:
-   - On connection, the socket is added to the match room with `isReplaying = true` and an in-memory `buffer = []`. Any live broadcast during replay is pushed to `buffer`.
-   - The server queries `SELECT ... FROM balls WHERE match_id = ? AND seq > ? ORDER BY seq ASC` and sends each missed ball, updating `lastSentSeq`.
-   - The server flushes `buffer`, skipping any ball with `seq <= lastSentSeq` so no delivery is ever duplicated.
-   - `isReplaying` flips to `false` and the socket switches to live mode.
-4. **Client Deduplication**: `useMatchSocket` tracks seen `seq` values and `lastSeqRef`, reconnecting with exponential backoff (`since=lastSeqRef`).
+## 2. Realtime Fan-Out & Reconnect Replay
+
+- **Monotonic Sequence (`seq`):** Every delivery written to the `balls` collection receives a strictly increasing `seq` scoped to `match_id`, enforced with a unique index on `{ match_id, seq }`.
+- **Non-Blocking Broadcast:** When a ball is emitted, the server broadcasts `{ type: "ball", ...ball }` over WebSocket immediately—before waiting on AI commentary. The client sees the score and ball update right away, and asynchronous commentary arrives later as `{ type: "commentary_update", seq, commentary }`.
+- **Buffered Reconnect Replay (`/ws?matchId=<id>&since=<seq>`):**
+  1. As soon as a client connects, it joins the match room with `isReplaying = true` and an in-memory `buffer = []`. Any live event broadcast while the database query runs is queued into that buffer.
+  2. The server fetches missed balls where `match_id = ?` and `seq > since` ordered ascending, sends them in order, and advances `lastSentSeq`.
+  3. Next, it flushes `buffer`, skipping any ball with `seq <= lastSentSeq` so no delivery is duplicated across the replay-to-live handoff.
+  4. Finally, `isReplaying` flips to `false` and the socket receives live broadcasts directly.
+- **Client Deduplication:** `useMatchSocket` tracks seen `seq` values along with `lastSeqRef`, reconnecting with exponential backoff using `since=lastSeqRef`.
 
 ## 3. Data Model & Cricket Math
 
-### SQLite Tables (WAL Mode)
-- `users`: `id`, `email` (UNIQUE), `password_hash`, `name`, `role` (`'fan' | 'admin'`), `created_at`
-- `matches`: `id` (PK), `title`, `team_a`, `team_b`, `status`, `current_innings`, `overs_limit`, `created_at`
-- `balls`: `id`, `match_id`, `seq`, `innings`, `over_num`, `ball_in_over`, `is_legal`, `runs_off_bat`, `extras`, `extra_type`, `is_wicket`, `batter`, `bowler`, `commentary`, `created_at`, `UNIQUE(match_id, seq)`
-- `predictions`: `id`, `match_id`, `user_id`, `innings`, `over_num`, `bucket` (`'0-5' | '6-10' | '11+'`), `points_awarded`, `scored`, `created_at`, `UNIQUE(match_id, user_id, innings, over_num)`
+### MongoDB Collections (`krikbuzz`)
+
+- `users`: `id`, `email` (unique), `password_hash`, `name`, `role` (`'fan' | 'admin'`), `created_at`
+- `matches`: `id`, `title`, `team_a`, `team_b`, `status`, `current_innings`, `overs_limit`, `created_at`
+- `balls`: `match_id`, `seq`, `innings`, `over_num`, `ball_in_over`, `legal_ball_num`, `is_legal`, `runs_off_bat`, `extras`, `extra_type`, `is_wicket`, `striker`, `non_striker`, `batter`, `bowler`, `commentary`, `created_at` — unique on `(match_id, seq)`
+- `predictions`: `match_id`, `user_id`, `innings`, `over_num`, `bucket` (`'0-5' | '6-10' | '11+'`), `points_awarded`, `scored`, `created_at` — unique on `(match_id, user_id, innings, over_num)`
 - `chat_messages`: `id`, `match_id`, `user_id`, `user_name`, `text`, `created_at`
 
 ### Cricket Math & Scoring
-- **Overs**: Counted using legal deliveries only (`is_legal === true`, excluding wides and no-balls), formatted as `Math.floor(legalBalls / 6) + "." + (legalBalls % 6)`.
-- **Run Rate**: `(totalRuns / legalBalls) * 6` formatted to 2 decimal places (`0.00` when `legalBalls === 0`).
-- **Prediction Locking & Scoring**: Predictions for `(match_id, innings, over)` are rejected with `HTTP 409` if any ball already exists with `over_num >= over` or if the user already predicted that over (`UNIQUE` constraint). When the 6th legal ball of an over finishes, all unscored predictions for that over are scored transactionally (`10` pts exact bucket, `3` pts adjacent bucket, `0` otherwise) and `{ type: "leaderboard_update", leaderboard }` is broadcast.
 
-## 4. AI Pipelines & Guardrails
+- **Overs:** Counted from legal deliveries only (`is_legal === true`, excluding wides and no-balls), formatted as `Math.floor(legalBalls / 6) + "." + (legalBalls % 6)`.
+- **Run Rate:** `(totalRuns / legalBalls) * 6` rounded to 2 decimal places (`0.00` when `legalBalls === 0`).
+- **Strike Rotation:** Batters swap ends on odd runs off the bat (1 or 3) and at the end of every over (the 6th legal delivery). On a wicket, the next batter in the lineup replaces the dismissed striker while the non-striker stays put.
+- **Predictions:** Submissions for `(match_id, innings, over)` return `HTTP 409` if that over has already started (`over_num >= over`) or if the user already predicted it. Once the 6th legal ball of the over finishes, unscored predictions are settled (10 pts exact bucket, 3 pts adjacent bucket, 0 otherwise) and `{ type: "leaderboard_update", leaderboard }` is broadcast to the room.
 
-- **Commentary Generation**: Uses `GEMINI_MODEL` (default `gemini-3.5-flash-lite`) with a strict 2500ms `AbortController` timeout and concurrency cap of 2. Falls back silently to a deterministic 1-line cricket template on timeout, error, or missing `GEMINI_API_KEY`.
-- **Ask the Match**: Computes exact stats in JS/SQL (`total_runs`, `wickets`, `overs`, `run_rate`, `top_batters`, `top_bowlers`, `last_6_balls`, `fall_of_wickets`) and sends *only* that JSON summary with the prompt: *"Answer strictly from the provided JSON. Never invent numbers. If the data cannot answer, reply: I cannot answer that from the current match data."* Includes a deterministic stats fallback when `GEMINI_API_KEY` is absent.
-- **Two-Stage Chat Moderation**: Fast deterministic profanity/slur filter (with basic leetspeak normalization) runs first, followed by an optional Gemini classification check when `GEMINI_API_KEY` is configured. Rejected messages return `HTTP 422` and are neither persisted nor broadcast.
+## 4. AI Pipelines & Quota Guardrails
+
+All Gemini calls default to `gemini-3.5-flash-lite` (configurable via `GEMINI_MODEL`). Because free-tier quotas can be tight under a 3-second simulator, the server puts several guardrails in front of the API:
+
+- **Zero-Viewer Gate:** Before calling Gemini for commentary, the simulator checks `getMatchClientCount(matchId)` in `ws.ts`. When zero WebSocket clients are connected, it writes a deterministic 1-line commentary template immediately and skips the API call entirely.
+- **Highlight-Only Commentary:** Even with viewers connected, background Gemini commentary only runs on wickets, fours, and sixes, with a `2500ms` `AbortController` timeout and a concurrency cap of 2. Dot balls, singles, and extras use the deterministic template.
+- **429 Circuit Breaker:** If Gemini returns `HTTP 429`, `callGemini` pauses outgoing AI requests for 60 seconds and falls back cleanly instead of hammering the quota or flooding logs.
+- **Ask the Match (Grounded Q&A):** Exact match stats (`total_runs`, `wickets`, `overs`, `run_rate`, `top_batters`, `top_bowlers`, `last_6_balls`, `fall_of_wickets`) are computed server-side and passed as JSON with a strict instruction not to invent numbers and to reply `"I cannot answer that from the current match data."` if out of scope. If Gemini is unavailable or cooling down, a deterministic fallback checks batter/bowler questions before general score questions and refuses anything outside the match data.
+- **Two-Stage Chat Moderation:** A fast deterministic profanity and insult filter (with basic leetspeak normalization) runs first, followed by an optional Gemini abuse check when configured and not in cooldown. Flagged messages return `HTTP 422` and are neither saved nor broadcast.
 
 ## 5. Security & Rate Limiting
 
-- **Auth & RBAC**: Passwords hashed with `crypto.scryptSync` + per-user random salt and verified with `crypto.timingSafeEqual`. JWT Bearer tokens authenticate protected endpoints; `POST /api/matches/:id/simulate` enforces `role === 'admin'` (`HTTP 403` for `'fan'`).
-- **Chat Rate Limiting**: In-memory sliding-window limiter (`max 5 messages per 10 seconds per user`), returning `HTTP 429` when exceeded.
-- **CORS & Secrets**: Configured via `CORS_ORIGIN` (default `*`); `.env` files and database files are excluded from version control.
+- **Auth & RBAC:** Passwords are hashed with `crypto.scryptSync` and a per-user random salt, then checked with `crypto.timingSafeEqual`. Protected routes verify JWT Bearer tokens; `POST /api/matches/:id/simulate` requires `role === 'admin'` and returns `HTTP 403` for `'fan'` accounts.
+- **Chat Rate Limiting:** An in-memory sliding-window limiter caps each user at 5 messages per 10 seconds, returning `HTTP 429` above that limit.
+- **CORS & Config:** `CORS_ORIGIN` restricts allowed browser origins (with `VITE_API_URL` and `VITE_WS_URL` baked into the Vercel build). `.env` files and secrets stay out of version control.
 
-## 6. Scaling Path (2+ WebSocket Instances)
+## 6. Scaling Beyond a Single Node
 
-To scale beyond a single Node process:
-1. Replace SQLite with **PostgreSQL** (using a sequence or `SERIAL`/row-locked counter per match for `seq`) so multiple stateless API/WS nodes share durable state.
-2. Replace the in-memory `rooms` map in `ws.ts` with **Redis Pub/Sub**: each node publishes `ball`, `commentary_update`, `leaderboard_update`, and `chat` events to `match:<id>` channels and fans out to its local WebSocket clients.
-3. Move the background simulator and sliding-window chat rate limiter to a dedicated worker / Redis `INCR` + `EXPIRE` key so broadcasts and rate limits remain consistent across all nodes.
+Running multiple API/WebSocket instances would only require three changes:
 
+1. **Shared Room Pub/Sub:** Swap the in-memory `rooms` map in `ws.ts` for Redis Pub/Sub, publishing `ball`, `commentary_update`, `leaderboard_update`, and `chat` events to `match:<id>` channels so every node fans out to its local sockets.
+2. **Centralized Simulator:** Move the 3-second demo loop into a single dedicated worker process so multiple API nodes don't emit duplicate deliveries.
+3. **Distributed Rate Limiting:** Back the sliding-window chat limiter with Redis (`INCR` + `EXPIRE` or a sorted set) so limits stay consistent across instances.
+
+Because storage is already on MongoDB Atlas, stateless API and WebSocket nodes can share the database without a SQLite migration.
